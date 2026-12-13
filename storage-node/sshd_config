@@ -1,0 +1,27 @@
+Port 22
+Protocol 2
+
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+
+PermitRootLogin no
+PasswordAuthentication yes
+PubkeyAuthentication yes
+ChallengeResponseAuthentication no
+UsePAM no
+
+AllowTcpForwarding no
+X11Forwarding no
+PermitTunnel no
+AllowAgentForwarding no
+
+MaxSessions 100
+MaxStartups 30:30:100
+ClientAliveInterval 30
+ClientAliveCountMax 3
+
+Subsystem sftp internal-sftp
+
+Match User *
+    ChrootDirectory /home/%u
+    ForceCommand internal-sftp

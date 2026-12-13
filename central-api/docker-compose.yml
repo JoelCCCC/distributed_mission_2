@@ -1,0 +1,35 @@
+services:
+  central-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: central_go_api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PORT: 8080
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET:-change-this-jwt-secret}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@filesync.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123456}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:3000}
+      SYNC_WORKERS: ${SYNC_WORKERS:-6}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-512}
+      # Storage Node 1 (Primary Active)
+      S1_HOST: ${S1_HOST:-host.docker.internal}
+      S1_PORT: ${S1_PORT:-2221}
+      S1_USER: ${S1_USER:-syncuser}
+      S1_PASS: ${S1_PASS:-changeme}
+      # Storage Node 2 (Replica Active)
+      S2_HOST: ${S2_HOST:-host.docker.internal}
+      S2_PORT: ${S2_PORT:-2222}
+      S2_USER: ${S2_USER:-syncuser}
+      S2_PASS: ${S2_PASS:-changeme}
+      # Storage Node 3 (Immutable Archive Vault)
+      S3_HOST: ${S3_HOST:-host.docker.internal}
+      S3_PORT: ${S3_PORT:-2223}
+      S3_USER: ${S3_USER:-syncuser}
+      S3_PASS: ${S3_PASS:-changeme}

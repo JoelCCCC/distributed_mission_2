@@ -1,0 +1,16 @@
+services:
+  sftp-storage:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ${NODE_NAME:-storage_node}
+    restart: unless-stopped
+    ports:
+      - "${SFTP_PORT:-2222}:22"
+    environment:
+      SFTP_USER: ${SFTP_USER:-syncuser}
+      SFTP_PASS: ${SFTP_PASS:-changeme}
+      SFTP_UID: ${SFTP_UID:-1001}
+      SFTP_GID: ${SFTP_GID:-1001}
+    volumes:
+      - ${DATA_DIR:-./data}:/home/${SFTP_USER:-syncuser}/storage

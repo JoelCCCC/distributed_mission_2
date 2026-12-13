@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+bin/
+central-api
+.git
+*.log

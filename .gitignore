@@ -1,0 +1,26 @@
+# Environment files (keep secrets out of git)
+.env
+**/.env
+!**/.env.example
+
+# Storage node persistent data mounts
+storage-node/data/
+storage-node/data-*/
+
+# Go build artifacts
+central-api/bin/
+central-api/central-api
+
+# Next.js / Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
