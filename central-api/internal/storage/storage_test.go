@@ -41,6 +41,11 @@ func TestBuildStoragePath(t *testing.T) {
 	if _, err := BuildStoragePath("/"); err == nil {
 		t.Errorf("expected root-only path to fail")
 	}
+
+	mirror := ArchiveVersionRelPath("engineering/Private folder", "report.pdf", 2)
+	if mirror != "engineering/Private folder/v2_report.pdf" {
+		t.Errorf("got %q, want engineering/Private folder/v2_report.pdf", mirror)
+	}
 }
 
 func TestSpoolAndHash(t *testing.T) {

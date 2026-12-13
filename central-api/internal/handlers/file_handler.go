@@ -233,6 +233,16 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	archiveFullPath := storage.ArchivePathForHash(sha256Hex)
 	activeRelPath := folderRelPath + "/" + cleanName
 
+	targetVersionNumber := 1
+	if existing != nil {
+		if conflictMode == "overwrite" && existing.CurrentVersionID != nil {
+			targetVersionNumber = existing.CurrentVersionNumber
+		} else {
+			targetVersionNumber = existing.MaxVersionNumber + 1
+		}
+	}
+	archiveMirrorRelPath := storage.ArchiveVersionRelPath(folderRelPath, cleanName, targetVersionNumber)
+
 	// Check if SHA-256 hash already exists in file_versions for Server 3 deduplication.
 	var hashExists bool
 	if err := h.pool.QueryRow(r.Context(), `
@@ -242,8 +252,11 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Atomically replicate to S1 & S2 in parallel, and to S3 unless deduplicated.
-	deduplicated, err := h.rep.ReplicateUpload(r.Context(), tempPath, activeRelPath, archiveFullPath, sizeBytes, hashExists)
+	// Atomically replicate to S1 & S2 in parallel, mirror versioned copy into S3's folder tree,
+	// and write content-addressable blob on S3 unless deduplicated.
+	deduplicated, err := h.rep.ReplicateUpload(
+		r.Context(), tempPath, activeRelPath, archiveMirrorRelPath, archiveFullPath, sizeBytes, hashExists,
+	)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "storage replication failed: "+err.Error())
 		return

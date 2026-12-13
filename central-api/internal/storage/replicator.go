@@ -36,6 +36,11 @@ func ArchivePathForHash(sha256Hash string) string {
 	return fmt.Sprintf("%s/archive/%s.blob", StorageRoot, sha256Hash)
 }
 
+// ArchiveVersionRelPath returns the readable versioned path inside the mirrored folder tree on Server 3.
+func ArchiveVersionRelPath(folderRelPath, fileName string, versionNumber int) string {
+	return fmt.Sprintf("%s/v%d_%s", folderRelPath, versionNumber, fileName)
+}
+
 // SpoolAndHash streams incoming upload bytes into a temporary file while calculating
 // SHA-256 and byte length in O(1) RAM using io.TeeReader.
 func SpoolAndHash(src io.Reader, maxBytes int64) (tempPath string, sha256Hex string, sizeBytes int64, cleanup func(), err error) {
@@ -69,7 +74,7 @@ func SpoolAndHash(src io.Reader, maxBytes int64) (tempPath string, sha256Hex str
 	return tmpPath, hex.EncodeToString(hasher.Sum(nil)), written, cleanupFn, nil
 }
 
-// MkdirActive creates a directory on Server 1 and Server 2 in parallel.
+// MkdirActive creates a directory on Server 1, Server 2, and Server 3 in parallel.
 func (r *Replicator) MkdirActive(ctx context.Context, relDirPath string) error {
 	remotePath, err := BuildStoragePath(relDirPath)
 	if err != nil {
@@ -82,15 +87,20 @@ func (r *Replicator) MkdirActive(ctx context.Context, relDirPath string) error {
 	g.Go(func() error {
 		return r.S2.EnsureDir(remotePath)
 	})
+	g.Go(func() error {
+		return r.S3.EnsureDir(remotePath)
+	})
 	return g.Wait()
 }
 
 // ReplicateUpload atomically writes a spooled file in parallel to S1 & S2,
-// and to S3 unless deduplicated (hash already tracked and verified present on S3).
+// writes the readable versioned copy inside S3's mirrored folder tree, and
+// writes the content-addressable blob on S3 unless deduplicated.
 func (r *Replicator) ReplicateUpload(
 	ctx context.Context,
 	localTempPath string,
 	activeRelPath string,
+	archiveMirrorRelPath string,
 	archiveFullPath string,
 	expectedSize int64,
 	hashAlreadyInDB bool,
@@ -99,11 +109,15 @@ func (r *Replicator) ReplicateUpload(
 	if err != nil {
 		return false, err
 	}
+	archiveMirrorFullPath, err := BuildStoragePath(archiveMirrorRelPath)
+	if err != nil {
+		return false, err
+	}
 
-	needS3Upload := true
+	needS3BlobUpload := true
 	if hashAlreadyInDB {
 		if st, statErr := r.S3.Stat(archiveFullPath); statErr == nil && st.Size() == expectedSize {
-			needS3Upload = false
+			needS3BlobUpload = false
 			s3Deduplicated = true
 		}
 	}
@@ -115,7 +129,10 @@ func (r *Replicator) ReplicateUpload(
 	g.Go(func() error {
 		return r.S2.AtomicUploadFromFile(localTempPath, activeFullPath)
 	})
-	if needS3Upload {
+	g.Go(func() error {
+		return r.S3.AtomicUploadFromFile(localTempPath, archiveMirrorFullPath)
+	})
+	if needS3BlobUpload {
 		g.Go(func() error {
 			return r.S3.AtomicUploadFromFile(localTempPath, archiveFullPath)
 		})

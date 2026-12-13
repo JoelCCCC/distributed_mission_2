@@ -51,6 +51,14 @@ type archiveBlobRecord struct {
 	ArchivePath string
 }
 
+type archiveMirrorRecord struct {
+	FullPath    string // e.g., /storage/engineering/Private folder/v1_design.pdf
+	RelPath     string
+	SizeBytes   int64
+	SHA256Hash  string
+	ArchivePath string // e.g., /storage/archive/<sha256>.blob
+}
+
 // StartJob inserts a RUNNING sync_jobs row and launches background reconciliation.
 func (e *Engine) StartJob(ctx context.Context, triggeredBy uuid.UUID) (uuid.UUID, error) {
 	if !e.running.CompareAndSwap(false, true) {
@@ -231,6 +239,37 @@ func (e *Engine) run(jobID uuid.UUID) {
 		bwg.Wait()
 	}
 
+	// 6. Worker pool: ensure every file_version also has its readable mirrored copy on S3
+	// inside the matching folder tree (e.g., /storage/<dept>/<folder>/v1_<file>).
+	archiveMirrors, err := e.loadArchiveMirrors(ctx)
+	if err != nil {
+		addErr(fmt.Sprintf("load archive mirrors: %v", err))
+	} else {
+		mirrorJobs := make(chan archiveMirrorRecord, e.workers*4)
+		var mwg sync.WaitGroup
+		for i := 0; i < e.workers; i++ {
+			mwg.Add(1)
+			go func() {
+				defer mwg.Done()
+				for rec := range mirrorJobs {
+					repaired, checkErr := e.reconcileArchiveMirror(rec)
+					filesChecked.Add(1)
+					if repaired {
+						filesRepaired.Add(1)
+					}
+					if checkErr != nil {
+						addErr(checkErr.Error())
+					}
+				}
+			}()
+		}
+		for _, rec := range archiveMirrors {
+			mirrorJobs <- rec
+		}
+		close(mirrorJobs)
+		mwg.Wait()
+	}
+
 	close(stopTicker)
 	e.finalize(jobID, filesChecked.Load(), filesRepaired.Load(), errMessages)
 }
@@ -328,6 +367,29 @@ func (e *Engine) reconcileArchiveBlob(blob archiveBlobRecord, activeByHash map[s
 	return false, fmt.Errorf("S3 archive missing or corrupted: %s (sha256=%s)", blob.ArchivePath, blob.SHA256Hash)
 }
 
+func (e *Engine) reconcileArchiveMirror(rec archiveMirrorRecord) (bool, error) {
+	st, err := e.rep.S3.Stat(rec.FullPath)
+	if err == nil && st.Size() == rec.SizeBytes {
+		return false, nil
+	}
+
+	// Self-heal readable versioned mirror on S3 directly from S3's CAS blob.
+	tmpPath, actualHash, _, cleanup, dlErr := e.rep.S3.DownloadToTempFile(rec.ArchivePath)
+	if dlErr != nil {
+		return false, fmt.Errorf("repair S3 mirror %s: failed to fetch archive blob %s (%v)", rec.RelPath, rec.ArchivePath, dlErr)
+	}
+	defer cleanup()
+
+	if actualHash != rec.SHA256Hash {
+		return false, fmt.Errorf("repair S3 mirror %s: blob hash mismatch (expected %s, got %s)", rec.RelPath, rec.SHA256Hash, actualHash)
+	}
+
+	if upErr := e.rep.S3.AtomicUploadFromFile(tmpPath, rec.FullPath); upErr != nil {
+		return false, fmt.Errorf("repair S3 mirror %s: %v", rec.RelPath, upErr)
+	}
+	return true, nil
+}
+
 func (e *Engine) loadFolderPaths(ctx context.Context) ([]string, []string, error) {
 	rows, err := e.pool.Query(ctx, `
 		WITH RECURSIVE tree AS (
@@ -421,6 +483,51 @@ func (e *Engine) loadArchiveBlobs(ctx context.Context) ([]archiveBlobRecord, err
 		blobs = append(blobs, b)
 	}
 	return blobs, rows.Err()
+}
+
+func (e *Engine) loadArchiveMirrors(ctx context.Context) ([]archiveMirrorRecord, error) {
+	rows, err := e.pool.Query(ctx, `
+		WITH RECURSIVE tree AS (
+			SELECT id, name::TEXT AS rel_path
+			FROM folders
+			WHERE parent_id IS NULL
+			UNION ALL
+			SELECT f.id, t.rel_path || '/' || f.name
+			FROM folders f
+			JOIN tree t ON f.parent_id = t.id
+		)
+		SELECT t.rel_path, fi.name, fv.version_number,
+		       fv.size_bytes, fv.sha256_hash, fv.archive_path
+		FROM file_versions fv
+		JOIN files fi ON fv.file_id = fi.id
+		JOIN tree t ON fi.folder_id = t.id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var records []archiveMirrorRecord
+	for rows.Next() {
+		var (
+			folderRelPath string
+			fileName      string
+			verNum        int
+			rec           archiveMirrorRecord
+		)
+		if scanErr := rows.Scan(&folderRelPath, &fileName, &verNum, &rec.SizeBytes, &rec.SHA256Hash, &rec.ArchivePath); scanErr != nil {
+			return nil, scanErr
+		}
+		rec.RelPath = storage.ArchiveVersionRelPath(folderRelPath, fileName, verNum)
+		fullPath, pathErr := storage.BuildStoragePath(rec.RelPath)
+		if pathErr != nil {
+			continue
+		}
+		rec.FullPath = path.Clean(fullPath)
+		rec.SHA256Hash = strings.TrimSpace(rec.SHA256Hash)
+		records = append(records, rec)
+	}
+	return records, rows.Err()
 }
 
 func (e *Engine) finalize(jobID uuid.UUID, checked, repaired int64, errMessages []string) {
