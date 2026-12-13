@@ -58,7 +58,13 @@ Open **http://localhost:3000** and log in with the `ADMIN_EMAIL` / `ADMIN_PASSWO
 
 ## AWS EC2 Production Deployment (6 EC2 Instances)
 
-Clone this repository onto each EC2 instance (Docker + Docker Compose v2 installed) and start **only** that server's directory:
+On each Ubuntu EC2 instance, clone this repository, install Docker & Docker Compose with the bundled helper script, and start **only** that server's directory:
+
+```bash
+git clone https://github.com/JoelCCCC/distributed_mission_2.git
+cd distributed_mission_2
+./scripts/install-docker-ubuntu.sh
+```
 
 ### 1. Database EC2 (`database/`)
 ```bash
